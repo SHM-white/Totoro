@@ -1,6 +1,16 @@
 # Totoro Sunrun
 
-Next.js 全栈练习项目，使用 App Router 承载前端页面和 `/api` 服务端接口，可直接部署到 Vercel。
+基于 Next.js App Router 的阳光跑与早操打卡网页。
+
+## 许可证
+
+Copyright (c) 2026 yuyuyudlc
+
+本项目的原创代码采用 [GNU Affero General Public License v3.0](LICENSE)（SPDX：`AGPL-3.0-only`）授权，仅限第 3 版。
+
+你可以在遵守许可证的前提下使用、修改和分发本项目，包括商业用途。分发本项目或修改版时，应按许可证要求保留版权及许可声明，并提供对应源代码；若修改本项目并通过网络提供服务，必须向所有通过网络与该修改版交互的用户显著提供免费获取该版本对应源代码的途径。
+
+本软件不提供任何担保，具体权利、义务和免责条款以 [LICENSE](LICENSE) 全文为准。第三方依赖及第三方代码、图片等素材仍遵循各自的许可证或权利声明，不因本项目的授权而变更。
 
 ## 技术栈
 
@@ -61,32 +71,6 @@ pnpm test
 pnpm build
 ```
 
-## 部署
-
-Vercel 使用默认 npm 流程即可：
-
-- Install Command: `npm install`
-- Build Command: `npm run build`
-- Output: Next.js 默认输出
-
-### 腾讯云生产环境
-
-推送到 `main` 后，[GitHub Actions 工作流](.github/workflows/deploy.yml) 会通过专用 SSH 密钥发布到腾讯云；也可以在 GitHub 的 Actions 页面手动运行。生产环境需要配置以下 Actions secrets：
-
-- `DEPLOY_HOST`：服务器地址
-- `DEPLOY_USER`：部署用户
-- `DEPLOY_SSH_KEY`：专用 Ed25519 私钥
-- `DEPLOY_KNOWN_HOSTS`：经过人工核验的服务器 SSH 公钥记录
-
-服务端的 [`ops/deploy.sh`](ops/deploy.sh) 会串行执行部署，在独立 Git worktree 中安装依赖和构建。构建成功后才原子切换 `/opt/totoro-runtime/current` 并重启服务；健康检查失败时自动恢复上一个版本，服务器保留最近三个版本。
-
-查看生产日志：
-
-```bash
-sudo journalctl -u totoro -f
-sudo tail -f /var/log/nginx/error.log
-```
-
 ## 当前功能与平台限制
 
 保留 Next.js 网页与服务端。浏览器只访问本站 `/api/*`，由服务端调用小程序业务接口。
@@ -110,9 +94,11 @@ sudo tail -f /var/log/nginx/error.log
 
 ## 开始跑步
 
-任务页会先生成路线、里程、用时、配速和步数预览，确认后再执行真实跑步接口。预览数据以随机 ID 在服务端临时保存十分钟，不包含 Token 或生成后的轨迹点；服务重启后需要重新生成预览。确认开始时使用预览选定的统计参数，以 `Math.random` 生成随机起点、约 2 米 GPS 抖动、8–12 米采样间距和非均匀时间戳，然后依次执行准备配置、`getRunBegin`、点位查询、`sunRunExercises` 和 `sunRunExercisesDetail`，成绩仍然立即提交。
+任务页会先生成路线、里程、用时、配速和步数预览，确认后再执行真实跑步接口。预览数据以随机 ID 在服务端临时保存十分钟，不包含 Token 或生成后的轨迹点；服务重启后需要重新生成预览。确认开始时使用预览选定的统计参数生成轨迹：目标里程比任务里程多 0.2%–1.2%，按约 1 秒一个定位点采样，叠加自相关的高斯定位误差和偶发多路径漂移，中间夹若干次停留（相邻点位移不足 1 米）和 2–4.5 秒的采样空档，时间戳累计到预览用时；步数按 138–188 步/分的步频换算。随后依次执行准备配置、`getRunBegin`、点位查询、`sunRunExercises` 和 `sunRunExercisesDetail`，成绩仍然立即提交。
 
-任务没有固定路线时，预览显示“无固定路线”，开始后使用内置路线 1 生成轨迹，同时继续向上游提交空 `lineId` 和空 `sunrunPathPointList`。若学校启用了开跑人脸、随机人脸或摄像头检查，流程会在创建场次前停止，不会伪造校验资料。
+开始前会校验任务日期、任务时段和路线归属：超出 `startDate`–`endDate`、不在 `runTimeRuleList` 时段内、或任务已配置路线却没选路线时，预览和确认阶段都会直接拒绝。所有时间字段（`evaluateDate`、`startTime`、`endTime`、轨迹点 `time`）统一按 `Asia/Shanghai` 输出，与服务器所在时区无关。
+
+任务没有固定路线时，预览显示“无固定路线”，开始后使用内置路线 1 生成轨迹，同时继续向上游提交空 `lineId` 和空 `sunrunPathPointList`；任务已有路线时不允许走这个分支。若学校启用了开跑人脸、随机人脸或摄像头检查，流程会在创建场次前停止，不会伪造校验资料。
 
 `SUNRUN_MINIPROGRAM_BASE_URL` 必须设置为无路径的 HTTPS origin；使用原接口时为 `https://wxxcx.xtotoro.com`。开始跑步会请求 `getRunBegin` 和两段成绩提交接口。
 
@@ -134,8 +120,6 @@ Worker 执行正式请求需要完整请求资料，因此 Token、任务、路�
 pnpm dev
 pnpm worker:run
 ```
-
-生产服务器使用 `totoro.service` 运行网页，使用 `ops/totoro-worker.service` 运行延迟任务 Worker。两者都连接仅监听本机的 Redis；部署脚本切换版本、失败回滚时会同时重启两个服务。
 
 整段正式接口流程不是幂等操作，因此每个 BullMQ 任务只执行一次，不对整个流程自动重试。成功结果保留一小时，失败结果保留一天；前端通过任务状态接口轮询并展示最终场次编号。
 
