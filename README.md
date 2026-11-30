@@ -47,7 +47,7 @@ pnpm dev
 
 双击项目根目录的 [`start-local.cmd`](start-local.cmd)。脚本会先按 [WMPFDebugger 中文文档](https://github.com/evi0s/WMPFDebugger/blob/main/README.zh.md) 下载并启动小程序调试器。看到提示后，在微信中打开目标小程序并按任意键；脚本会打开小程序 DevTools，并在终端说明如何从 Network 请求中找到 Token。
 
-脚本还会从 [WMPFDebugger PR #279](https://github.com/evi0s/WMPFDebugger/pull/279) 的固定提交安装 WMPF 25560 静态配置。随后自动完成 Totoro 依赖安装、生产构建与启动，并在服务就绪后打开浏览器。默认使用 `http://127.0.0.1:3000`；端口被占用时会自动尝试后续端口。各组件的最低版本和自动处理范围见[环境要求](#环境要求)。
+脚本还会安装 [`ops/wmpf`](ops/wmpf) 中经过验证的 WMPF 静态配置：`25560` 来自 [WMPFDebugger PR #279](https://github.com/evi0s/WMPFDebugger/pull/279)，`25819` 来自 [PR #304](https://github.com/evi0s/WMPFDebugger/pull/304)。微信升级到未收录的版本时，脚本会自动改用 WMPFDebugger 的 `--auto-detect` 偏移检测（Windows x64，通常需要一到两分钟）。随后自动完成 Totoro 依赖安装、生产构建与启动，并在服务就绪后打开浏览器。默认使用 `http://127.0.0.1:3000`；端口被占用时会自动尝试后续端口。各组件的最低版本和自动处理范围见[环境要求](#环境要求)。
 
 跑步延迟队列还需要 Redis 和独立 Worker。一键脚本会在未配置 `REDIS_URL` 时通过 Docker Desktop 启动本机 `totoro-local-redis` 容器（自动选择空闲端口），并自动启动 Worker；退出脚本时会停止本次启动的容器，队列数据保留在 Docker 卷中。也可以提前设置 `REDIS_URL` 使用已有 Redis，此时脚本不会管理该 Redis 服务。
 

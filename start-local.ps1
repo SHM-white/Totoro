@@ -215,6 +215,47 @@ frida 原生绑定安装失败，缺少它 WMPFDebugger 无法启动。
 "@
 }
 
+# Upstream switched WMPFDebugger's TypeScript runner from ts-node to tsx; accept
+# either so a checkout made before or after that change keeps working.
+function Resolve-DebuggerTsEntry {
+    param(
+        [string]$TsxEntry,
+        [string]$TsNodeEntry
+    )
+
+    foreach ($candidate in @($TsxEntry, $TsNodeEntry)) {
+        if (Test-Path -LiteralPath $candidate) {
+            return $candidate
+        }
+    }
+    return $null
+}
+
+# WMPFDebugger derives the WMPF version from the browser process'
+# '--flue-runtime-dir' argument. Mirror that here so the launcher can pick the
+# matching static config and only fall back to '--auto-detect' when the installed
+# WeChat build has no reviewed config yet.
+function Get-WmpfRuntimeVersion {
+    $wmpfProcess = Get-CimInstance Win32_Process -Filter "Name = 'WeChatAppEx.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { ([string]$_.CommandLine) -match '--flue-runtime-dir' } |
+        Select-Object -First 1
+    if ($null -eq $wmpfProcess) {
+        return $null
+    }
+
+    $argument = [regex]::Match([string]$wmpfProcess.CommandLine, '--flue-runtime-dir=(?:"([^"]*)"|(\S+))')
+    if (-not $argument.Success) {
+        return $null
+    }
+    $runtimeDir = if ($argument.Groups[1].Success) { $argument.Groups[1].Value } else { $argument.Groups[2].Value }
+
+    $numbers = [regex]::Matches($runtimeDir, '\d+')
+    if ($numbers.Count -eq 0) {
+        return $null
+    }
+    return $numbers[$numbers.Count - 1].Value
+}
+
 trap {
     Stop-LocalServices
     if (($null -ne $debuggerProcess) -and (-not $debuggerProcess.HasExited)) {
@@ -262,14 +303,15 @@ if (-not $SkipDebugger) {
     }
     $debuggerRoot = Join-Path $toolsRoot 'WMPFDebugger'
     $debuggerEntry = Join-Path $debuggerRoot 'src\index.ts'
+    $tsxEntry = Join-Path $debuggerRoot 'node_modules\tsx\dist\cli.mjs'
     $tsNodeEntry = Join-Path $debuggerRoot 'node_modules\ts-node\dist\bin.js'
     $debuggerBinRoot = Join-Path $debuggerRoot 'node_modules\.bin'
     $prebuildInstallEntry = Join-Path $debuggerRoot 'node_modules\prebuild-install\bin.js'
     $fridaRoot = Join-Path $debuggerRoot 'node_modules\frida'
     $fridaInstallerEntry = Join-Path $fridaRoot 'scripts\install.js'
     $fridaBindingPath = Join-Path $fridaRoot 'build\frida_binding.node'
-    $bundledWmpfConfig = Join-Path $PSScriptRoot 'ops\wmpf\addresses.25560.json'
-    $wmpfConfigPath = Join-Path $debuggerRoot 'frida\config\win32\addresses.25560.json'
+    $bundledWmpfConfigDir = Join-Path $PSScriptRoot 'ops\wmpf'
+    $wmpfConfigDir = Join-Path $debuggerRoot 'frida\config\win32'
 
     New-Item -ItemType Directory -Path $toolsRoot -Force | Out-Null
     if (-not (Test-Path -LiteralPath $debuggerEntry)) {
@@ -280,13 +322,20 @@ if (-not $SkipDebugger) {
         }
     }
 
-    if (-not (Test-Path -LiteralPath $wmpfConfigPath)) {
-        Write-Host '[WMPF] 正在安装 PR #279 中的 WMPF 25560 配置...'
-        Copy-Item -LiteralPath $bundledWmpfConfig -Destination $wmpfConfigPath
+    # 每个静态配置都对应一个已验证的 WMPF 版本；缺失的配置从 ops/wmpf 补齐。
+    # 微信升级到未收录的版本时，下面会自动改用 --auto-detect。
+    foreach ($bundledWmpfConfig in Get-ChildItem -LiteralPath $bundledWmpfConfigDir -Filter 'addresses.*.json' -File) {
+        $wmpfConfigPath = Join-Path $wmpfConfigDir $bundledWmpfConfig.Name
+        if (-not (Test-Path -LiteralPath $wmpfConfigPath)) {
+            $wmpfConfigVersion = $bundledWmpfConfig.BaseName -replace '^addresses\.', ''
+            Write-Host "[WMPF] 正在安装 WMPF $wmpfConfigVersion 静态配置..."
+            Copy-Item -LiteralPath $bundledWmpfConfig.FullName -Destination $wmpfConfigPath
+        }
     }
 
+    $typeScriptRunner = Resolve-DebuggerTsEntry -TsxEntry $tsxEntry -TsNodeEntry $tsNodeEntry
     $installFailure = $null
-    if ((-not (Test-Path -LiteralPath $tsNodeEntry)) -or
+    if (($null -eq $typeScriptRunner) -or
         (-not (Test-Path -LiteralPath $fridaInstallerEntry)) -or
         (-not (Test-Path -LiteralPath $prebuildInstallEntry))) {
         Write-Host '[WMPF] 正在按 Yarn lockfile 安装 WMPFDebugger 依赖...'
@@ -299,14 +348,18 @@ if (-not $SkipDebugger) {
         } finally {
             Pop-Location
         }
+        $typeScriptRunner = Resolve-DebuggerTsEntry -TsxEntry $tsxEntry -TsNodeEntry $tsNodeEntry
     }
 
     if ($null -ne $installFailure) {
-        if ((-not (Test-Path -LiteralPath $tsNodeEntry)) -or
+        if (($null -eq $typeScriptRunner) -or
             (-not (Test-Path -LiteralPath $fridaInstallerEntry))) {
             throw $installFailure
         }
         Write-Host "[WMPF] $installFailure 调试器文件已存在，稍后将自动修复缺失的 frida 绑定。" -ForegroundColor Yellow
+    }
+    if ($null -eq $typeScriptRunner) {
+        throw '未找到 tsx 或 ts-node，WMPFDebugger 依赖安装不完整。请删除 .local-tools\WMPFDebugger 后重新运行本脚本。'
     }
 
     if (-not (Test-Path -LiteralPath $fridaBindingPath)) {
@@ -321,10 +374,29 @@ if (-not $SkipDebugger) {
     $logStamp = Get-Date -Format 'yyyyMMdd-HHmmss'
     $debuggerOutput = Join-Path $toolsRoot "wmpf-debugger-$logStamp.log"
     $debuggerErrors = Join-Path $toolsRoot "wmpf-debugger-$logStamp.error.log"
+
+    # 优先用与已安装 WMPF 版本匹配的静态配置；只有未收录的版本才退回自动检测。
+    $debuggerArguments = @("`"$typeScriptRunner`"", 'src/index.ts')
+    $wmpfVersion = Get-WmpfRuntimeVersion
+    $useAutoDetect = $true
+    if ($null -ne $wmpfVersion) {
+        $useAutoDetect = -not (Test-Path -LiteralPath (Join-Path $wmpfConfigDir "addresses.$wmpfVersion.json"))
+    }
+    if ($useAutoDetect) {
+        if ($null -ne $wmpfVersion) {
+            Write-Host "[WMPF] 没有 WMPF $wmpfVersion 的静态配置，改用自动偏移检测（通常需要一到两分钟）。" -ForegroundColor Yellow
+        } else {
+            Write-Host '[WMPF] 未能读取 WMPF 版本，改用自动偏移检测（通常需要一到两分钟）。' -ForegroundColor Yellow
+        }
+        $debuggerArguments += '--auto-detect'
+    } else {
+        Write-Host "[WMPF] 使用 WMPF $wmpfVersion 的静态配置。" -ForegroundColor Green
+    }
+
     Write-Host '[WMPF] 正在启动 WMPFDebugger（README 第 2 步）...'
     $debuggerProcess = Start-Process `
         -FilePath $nodeCommand.Source `
-        -ArgumentList @("`"$tsNodeEntry`"", 'src/index.ts') `
+        -ArgumentList $debuggerArguments `
         -WorkingDirectory $debuggerRoot `
         -RedirectStandardOutput $debuggerOutput `
         -RedirectStandardError $debuggerErrors `
@@ -332,7 +404,9 @@ if (-not $SkipDebugger) {
         -PassThru
 
     $debuggerReady = $false
-    for ($attempt = 0; $attempt -lt 150; $attempt++) {
+    # 自动检测需要扫描 flue.dll，给足五分钟；静态配置几秒内即可就绪。
+    $readinessDeadline = (Get-Date).AddMinutes(5)
+    while ((Get-Date) -lt $readinessDeadline) {
         if ($debuggerProcess.HasExited) {
             $failureDetails = @(
                 Get-Content -LiteralPath $debuggerOutput -ErrorAction SilentlyContinue

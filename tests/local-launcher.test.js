@@ -4,20 +4,43 @@ import test from 'node:test';
 
 const launcherPath = new URL('../start-local.ps1', import.meta.url);
 const devToolsLauncherPath = new URL('../ops/open-wmpf-devtools.ps1', import.meta.url);
-const wmpfConfigPath = new URL('../ops/wmpf/addresses.25560.json', import.meta.url);
+const wmpf25560ConfigPath = new URL('../ops/wmpf/addresses.25560.json', import.meta.url);
+const wmpf25819ConfigPath = new URL('../ops/wmpf/addresses.25819.json', import.meta.url);
 
-test('launcher installs the reviewed WMPF 25560 configuration', async () => {
+test('launcher installs every reviewed WMPF configuration', async () => {
   const launcher = await readFile(launcherPath, 'utf8');
-  const config = JSON.parse(await readFile(wmpfConfigPath, 'utf8'));
 
-  assert.deepEqual(config, {
+  // 25560 comes from PR #279, 25819 from PR #304; both are installed verbatim.
+  assert.deepEqual(JSON.parse(await readFile(wmpf25560ConfigPath, 'utf8')), {
     Version: 25560,
     LoadStartHookOffset: '0x2ce7cf0',
     CDPFilterHookOffset: '0x39789d0',
     SceneOffsets: [64, 1536, 8, 1472, 16, 456],
   });
-  assert.match(launcher, /ops\\wmpf\\addresses\.25560\.json/);
-  assert.doesNotMatch(launcher, /-ArgumentList\s+@\([^)]*'--auto-detect'/s);
+  assert.deepEqual(JSON.parse(await readFile(wmpf25819ConfigPath, 'utf8')), {
+    Version: 25819,
+    LoadStartHookOffset: '0x2D5A200',
+    CDPFilterHookOffset: '0x385E190',
+    CastToJsonHookOffset: '0x9F0AB70',
+    MiniAppConfigStructOffsets: {
+      LaunchConfigOffsets: [64, 1584, 8],
+      RemoteDebugConfigOffsets: [1512, 16],
+      SceneOffset: 456,
+      WebSocketURLStringOffset: 624,
+      RemoteDebugModeOffset: 724,
+    },
+  });
+  assert.match(launcher, /Get-ChildItem -LiteralPath \$bundledWmpfConfigDir -Filter 'addresses\.\*\.json'/);
+});
+
+test('launcher falls back to auto-detection only when the installed WMPF has no config', async () => {
+  const launcher = await readFile(launcherPath, 'utf8');
+
+  // WMPFDebugger and the launcher must agree on where the version comes from.
+  assert.match(launcher, /Get-WmpfRuntimeVersion/);
+  assert.match(launcher, /--flue-runtime-dir/);
+  assert.match(launcher, /addresses\.\$wmpfVersion\.json/);
+  assert.match(launcher, /\$debuggerArguments \+= '--auto-detect'/);
 });
 
 test('launcher creates the privileged DevTools target through the browser debugging API', async () => {
@@ -34,8 +57,8 @@ test('launcher repairs a missing frida native binding before starting WMPFDebugg
   const launcher = await readFile(launcherPath, 'utf8');
 
   // A failed first install leaves node_modules behind without frida's native addon,
-  // so ts-node alone must never be treated as "already installed".
-  assert.doesNotMatch(launcher, /\(Test-Path -LiteralPath \$tsNodeEntry\)\) \{/);
+  // so a TypeScript runner alone must never be treated as "already installed".
+  assert.match(launcher, /Resolve-DebuggerTsEntry/);
   assert.match(launcher, /-not \(Test-Path -LiteralPath \$fridaInstallerEntry\)/);
   assert.match(launcher, /Join-Path \$fridaRoot 'build\\frida_binding\.node'/);
   assert.match(launcher, /Join-Path \$fridaRoot 'scripts\\install\.js'/);
